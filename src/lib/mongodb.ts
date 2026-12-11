@@ -13,7 +13,10 @@ const options: MongoClientOptions = {
   serverSelectionTimeoutMS: 15_000,
   // Recycle idle sockets — important on Vercel warm lambdas
   maxIdleTimeMS: 60_000,
-  maxPoolSize: 10,
+  // Cluster0 is shared by several D79 apps, so keep this app's share of connections small.
+  maxPoolSize: 5,
+  // appName labels these connections in Atlas.
+  appName: 'student-label-system',
 };
 
 declare global {
