@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Loader2, Search, StickyNote } from 'lucide-react';
 import PageIntro from '@/components/PageIntro';
 import StudentNotesDialog, { type NotesStudent } from '@/components/StudentNotesDialog';
+import { NoteDueBadge, NotePriorityBadge } from '@/components/NotePriority';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,7 +16,17 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
 import { formatFullName } from '@/lib/personName';
-import { STUDENT_NOTES_PAGE_ROLES } from '@/lib/studentNotes';
+import {
+  NOTE_CATEGORIES,
+  NOTE_CATEGORY_INFO,
+  NOTE_PRIORITIES,
+  NOTE_PRIORITY_LABELS,
+  STUDENT_NOTES_PAGE_ROLES,
+  type NoteCategory,
+  type NotePriority,
+  type NoteStatus,
+} from '@/lib/studentNotes';
+import { todayDayKey } from '@/lib/intakeCalendar';
 import { formatShortDate } from '@/lib/utils';
 
 type NotedStudent = {
@@ -31,13 +42,44 @@ type NotedStudent = {
     archived?: boolean;
   };
   noteCount: number;
+  openCount: number;
+  urgentCount: number;
+  mediumCount: number;
+  overdueCount: number;
+  nextDueDate: string | null;
+  topPriority: NotePriority | null;
   latest: {
     _id: string;
     body: string;
+    priority: NotePriority;
+    category: NoteCategory;
+    status: NoteStatus;
+    dueDate: string | null;
     createdAt: string;
     createdBy?: { email?: string; name?: string | null };
   };
 };
+
+const STATUS_OPTIONS = [
+  { value: 'open', label: 'Open' },
+  { value: 'resolved', label: 'Resolved' },
+  { value: '', label: 'Open & resolved' },
+];
+
+const DUE_OPTIONS = [
+  { value: '', label: 'Any due date' },
+  { value: 'overdue', label: 'Overdue' },
+  { value: 'soon', label: 'Due in 2 days' },
+];
+
+/** Initial filter from the URL, e.g. /admin/notes?status=open&due=overdue from an escalation email. */
+function urlParam(name: string, allowed: readonly string[], fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  const value = new URLSearchParams(window.location.search).get(name);
+  return value !== null && allowed.includes(value) ? value : fallback;
+}
+
+const selectClass = 'h-10 rounded-md border bg-background px-3 text-sm';
 
 const RANGE_OPTIONS = [
   { value: '', label: 'All time' },
@@ -58,6 +100,16 @@ export default function StudentNotesPage() {
   const [error, setError] = useState('');
   const [days, setDays] = useState('');
   const [mine, setMine] = useState(false);
+  const [priority, setPriority] = useState<NotePriority | ''>(
+    () => urlParam('priority', ['', ...NOTE_PRIORITIES], '') as NotePriority | '',
+  );
+  const [urgentFirst, setUrgentFirst] = useState(true);
+  const [statusFilter, setStatusFilter] = useState(() => urlParam('status', STATUS_OPTIONS.map((o) => o.value), 'open'));
+  const [due, setDue] = useState(() => urlParam('due', DUE_OPTIONS.map((o) => o.value), ''));
+  const [category, setCategory] = useState<NoteCategory | ''>(
+    () => urlParam('category', ['', ...NOTE_CATEGORIES], '') as NoteCategory | '',
+  );
+  const [today, setToday] = useState(() => todayDayKey());
   const [filter, setFilter] = useState('');
   const [openStudent, setOpenStudent] = useState<NotesStudent | null>(null);
 
@@ -77,18 +129,24 @@ export default function StudentNotesPage() {
       const params = new URLSearchParams();
       if (days) params.set('days', days);
       if (mine) params.set('mine', '1');
+      if (priority) params.set('priority', priority);
+      if (urgentFirst) params.set('sort', 'priority');
+      if (statusFilter) params.set('status', statusFilter);
+      if (due) params.set('due', due);
+      if (category) params.set('category', category);
       const res = await fetch(`/api/notes?${params.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not load notes');
       setRows(data.students || []);
       setTruncated(Boolean(data.truncated));
+      if (typeof data.today === 'string') setToday(data.today);
     } catch (err) {
       setRows([]);
       setError(err instanceof Error ? err.message : 'Could not load notes');
     } finally {
       setLoading(false);
     }
-  }, [days, mine]);
+  }, [days, mine, priority, urgentFirst, statusFilter, due, category]);
 
   useEffect(() => {
     if (allowed) void load();
@@ -117,7 +175,7 @@ export default function StudentNotesPage() {
       <PageIntro
         eyebrow="Students"
         title="Student Notes"
-        description="Students with staff notes, most recent activity first. Open a student to see their full timeline."
+        description="Students with staff notes. Urgent and overdue follow-ups come first; resolve a note once the folder is back or the issue is closed."
         icon={<StickyNote className="h-5 w-5 text-primary" />}
       />
 
@@ -156,6 +214,38 @@ export default function StudentNotesPage() {
             >
               {RANGE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className={selectClass}
+              aria-label="Status"
+            >
+              {STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select value={due} onChange={(e) => setDue(e.target.value)} className={selectClass} aria-label="Due date">
+              {DUE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as NoteCategory | '')}
+              className={selectClass}
+              aria-label="Category"
+            >
+              <option value="">Any category</option>
+              {NOTE_CATEGORIES.map((c) => <option key={c} value={c}>{NOTE_CATEGORY_INFO[c].label}</option>)}
+            </select>
+            <select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as NotePriority | '')}
+              className={selectClass}
+              aria-label="Priority"
+            >
+              <option value="">Any priority</option>
+              {NOTE_PRIORITIES.map((p) => <option key={p} value={p}>{NOTE_PRIORITY_LABELS[p]} only</option>)}
+            </select>
+            <Button variant={urgentFirst ? 'default' : 'outline'} onClick={() => setUrgentFirst((v) => !v)}>
+              Urgent first
+            </Button>
             <Button variant={mine ? 'default' : 'outline'} onClick={() => setMine((v) => !v)}>
               Written by me
             </Button>
@@ -167,7 +257,9 @@ export default function StudentNotesPage() {
             </p>
           ) : visible.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No students with notes yet. Add one from the dashboard: open a student&apos;s ⋮ menu and choose Notes.
+              {statusFilter || due || category || priority || mine || days
+                ? 'No students match these filters.'
+                : <>No students with notes yet. Add one from the dashboard: open a student&apos;s ⋮ menu and choose Notes.</>}
             </p>
           ) : (
             <Table>
@@ -176,12 +268,13 @@ export default function StudentNotesPage() {
                   <TableHead>Student</TableHead>
                   <TableHead>DOB</TableHead>
                   <TableHead>Notes</TableHead>
+                  <TableHead>Next due</TableHead>
                   <TableHead>Latest note</TableHead>
                   <TableHead className="text-right"> </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map(({ student, noteCount, latest }) => (
+                {visible.map(({ student, noteCount, openCount, urgentCount, mediumCount, overdueCount, nextDueDate, latest }) => (
                   <TableRow key={student._id}>
                     <TableCell>
                       <div className="font-medium">{formatFullName(student) || '—'}</div>
@@ -191,10 +284,27 @@ export default function StudentNotesPage() {
                     </TableCell>
                     <TableCell>{formatShortDate(student.dob) || student.dob || '—'}</TableCell>
                     <TableCell>
-                      <Badge variant="secondary">{noteCount}</Badge>
-                      {student.archived && <Badge variant="outline" className="ml-1">Archived</Badge>}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="secondary">{noteCount}</Badge>
+                        {urgentCount > 0 && <span className="ui-badge-danger">{urgentCount} urgent</span>}
+                        {mediumCount > 0 && <span className="ui-badge-warning">{mediumCount} medium</span>}
+                        {overdueCount > 0 && <span className="ui-badge-danger">{overdueCount} overdue</span>}
+                        {openCount === 0 && <span className="ui-badge-success">All resolved</span>}
+                        {student.archived && <Badge variant="outline">Archived</Badge>}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {nextDueDate
+                        ? <NoteDueBadge dueDate={nextDueDate} status="open" today={today} />
+                        : <span className="text-muted-foreground">—</span>}
                     </TableCell>
                     <TableCell className="max-w-md">
+                      <div className="flex flex-wrap items-center gap-1 mb-1">
+                        {latest.status === 'resolved'
+                          ? <span className="ui-badge-success">Resolved</span>
+                          : <NotePriorityBadge priority={latest.priority} />}
+                        <span className="ui-badge-muted">{NOTE_CATEGORY_INFO[latest.category].label}</span>
+                      </div>
                       <p className="text-sm line-clamp-2 break-words">{latest.body}</p>
                       <p className="text-xs text-muted-foreground">
                         {latest.createdBy?.name || latest.createdBy?.email}

@@ -9,6 +9,8 @@ export interface AppSettings {
   showMigrateDrawers: boolean;
   notifyLowStockEmail: boolean;
   notifyIntakeIssuesEmail: boolean;
+  /** Weekday emails about urgent / overdue student notes, plus a Monday summary. */
+  notifyNoteEscalationEmail: boolean;
   notificationRecipients: string;
   /** Show "still using the app?" after idle period (shared front-desk PCs). */
   idleTimeoutEnabled: boolean;
@@ -25,6 +27,7 @@ const DEFAULT: AppSettings = {
   showMigrateDrawers: false,
   notifyLowStockEmail: true,
   notifyIntakeIssuesEmail: true,
+  notifyNoteEscalationEmail: true,
   notificationRecipients: '',
   idleTimeoutEnabled: true,
   idleTimeoutMinutes: 15,

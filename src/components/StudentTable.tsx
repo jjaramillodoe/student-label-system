@@ -28,6 +28,9 @@ import {
 import { cn, formatShortDate, parseCalendarDate } from "@/lib/utils";
 import { formatFullName, formatFullNameLower } from "@/lib/personName";
 import { getStudentStorageDisplay } from "@/lib/studentLocation";
+import { NOTE_PRIORITY_BADGE } from "@/components/NotePriority";
+import type { NotePriority } from "@/lib/studentNotes";
+import { todayDayKey } from "@/lib/intakeCalendar";
 import {
   formatStudentAddressStacked,
   type StudentAddressInput,
@@ -77,6 +80,10 @@ export type Student = {
   siblingWith?: string[];
   /** Visible staff notes on this student (see studentNotes). */
   noteCount?: number;
+  /** Most urgent visible note priority; null/missing when none (see studentNotes). */
+  topNotePriority?: NotePriority | null;
+  /** Earliest due date (YYYY-MM-DD) among open notes; null/missing when none. */
+  nextNoteDueDate?: string | null;
   endDate: string | null;
   archived: boolean;
   school?: string;
@@ -142,6 +149,8 @@ const StudentTable: React.FC<StudentTableProps> = ({
   drawerMap,
 }) => {
   const [sortColumn, setSortColumn] = useState<SortColumn>(null);
+  /** School-local day, for flagging overdue notes. */
+  const today = useMemo(() => todayDayKey(), []);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
 
   const getStatusVariant = (status: string) => {
@@ -488,17 +497,33 @@ const StudentTable: React.FC<StudentTableProps> = ({
                               : 'Sibling'}
                           </span>
                         )}
-                        {onNotes && (student.noteCount ?? 0) > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => onNotes(student)}
-                            className="ui-badge-warning text-xs w-fit"
-                            title="Open notes"
-                          >
-                            <StickyNote className="h-3 w-3" />
-                            {student.noteCount === 1 ? '1 note' : `${student.noteCount} notes`}
-                          </button>
-                        )}
+                        {onNotes && (student.noteCount ?? 0) > 0 && (() => {
+                          const overdue = Boolean(student.nextNoteDueDate && student.nextNoteDueDate < today);
+                          // undefined = noted before priorities existed (keep the old amber);
+                          // null = every note is resolved.
+                          const style = overdue
+                            ? NOTE_PRIORITY_BADGE.urgent
+                            : student.topNotePriority === undefined
+                              ? NOTE_PRIORITY_BADGE.medium
+                              : student.topNotePriority === null
+                                ? 'ui-badge-muted'
+                                : NOTE_PRIORITY_BADGE[student.topNotePriority];
+                          const flag = overdue ? ' · overdue' : student.topNotePriority === 'urgent' ? ' · urgent' : '';
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onNotes(student)}
+                              className={cn(style, 'text-xs w-fit')}
+                              title={overdue
+                                ? 'Has an overdue note — open notes'
+                                : student.topNotePriority === 'urgent' ? 'Has an urgent note — open notes' : 'Open notes'}
+                            >
+                              <StickyNote className="h-3 w-3" />
+                              {student.noteCount === 1 ? '1 note' : `${student.noteCount} notes`}
+                              {flag}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </TableCell>
                     <TableCell className="px-2 align-top">

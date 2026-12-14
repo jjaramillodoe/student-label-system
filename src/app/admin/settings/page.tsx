@@ -43,6 +43,7 @@ import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { invalidateAppSettings } from '@/lib/useAppSettings';
+import type { EscalationRunReport } from '@/lib/noteEscalationRun';
 import type { AppSettings } from '@/lib/useAppSettings';
 import { formatBytes, type SystemStats } from '@/lib/systemStats.types';
 
@@ -94,6 +95,7 @@ export default function SettingsPage() {
     showMigrateDrawers: false,
     notifyLowStockEmail: true,
     notifyIntakeIssuesEmail: true,
+    notifyNoteEscalationEmail: true,
     notificationRecipients: '',
     idleTimeoutEnabled: true,
     idleTimeoutMinutes: 15,
@@ -108,6 +110,7 @@ export default function SettingsPage() {
   const [statsError, setStatsError] = useState('');
   const [notifyBusy, setNotifyBusy] = useState(false);
   const [notifyMessage, setNotifyMessage] = useState('');
+  const [escalationReport, setEscalationReport] = useState<EscalationRunReport | null>(null);
 
   const fetchStats = useCallback(async () => {
     setStatsLoading(true);
@@ -179,6 +182,7 @@ export default function SettingsPage() {
         body: JSON.stringify({
           notifyLowStockEmail: values.notifyLowStockEmail,
           notifyIntakeIssuesEmail: values.notifyIntakeIssuesEmail,
+          notifyNoteEscalationEmail: values.notifyNoteEscalationEmail,
           notificationRecipients: values.notificationRecipients,
         }),
       });
@@ -201,6 +205,52 @@ export default function SettingsPage() {
       }
     } catch {
       setNotifyMessage('Notification action failed.');
+    } finally {
+      setNotifyBusy(false);
+    }
+  }
+
+  async function runEscalations(dryRun: boolean) {
+    if (!dryRun && !window.confirm('Send note escalation emails now? Each alert goes out once per note.')) return;
+    setNotifyBusy(true);
+    setNotifyMessage('');
+    setEscalationReport(null);
+    try {
+      await fetch('/api/admin/app-settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notifyNoteEscalationEmail: values.notifyNoteEscalationEmail,
+          notificationRecipients: values.notificationRecipients,
+        }),
+      });
+      const res = await fetch('/api/admin/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'note-escalations', dryRun, weekly: dryRun }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotifyMessage(data.error || 'Note escalation run failed.');
+        return;
+      }
+      const report = data as EscalationRunReport;
+      setEscalationReport(report);
+      const escalations = report.emails.filter((e) => e.kind === 'escalation');
+      if (report.skipped && report.emails.length === 0) {
+        setNotifyMessage(report.skipped);
+      } else if (dryRun) {
+        setNotifyMessage(
+          escalations.length
+            ? `Preview: ${escalations.length} escalation email(s) would go out today, plus the Monday summary shown below. Nothing was sent.`
+            : 'Preview: no notes need escalating today. The Monday summary is shown below. Nothing was sent.',
+        );
+      } else {
+        const sent = report.emails.filter((e) => e.sent).length;
+        setNotifyMessage(`Sent ${sent} of ${report.emails.length} email(s).${report.skipped ? ` ${report.skipped}` : ''}`);
+      }
+    } catch {
+      setNotifyMessage('Note escalation run failed.');
     } finally {
       setNotifyBusy(false);
     }
@@ -830,6 +880,22 @@ export default function SettingsPage() {
               />
             </div>
             <Separator />
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <Label htmlFor="notifyNoteEscalationEmail" className="text-sm font-medium">Student note escalations</Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Weekday mornings: urgent notes open 24h+ and overdue notes go to that school&apos;s Data Leads;
+                  urgent 3+ days or overdue 3+ days go to Admins. Each alert is sent once per note.
+                  Mondays add a summary of all open notes. Emails never include the note text.
+                </p>
+              </div>
+              <Switch
+                id="notifyNoteEscalationEmail"
+                checked={values.notifyNoteEscalationEmail}
+                onCheckedChange={(v: boolean) => setValues(prev => ({ ...prev, notifyNoteEscalationEmail: v }))}
+              />
+            </div>
+            <Separator />
             <div className="space-y-2">
               <Label htmlFor="notificationRecipients">Recipients (optional)</Label>
               <Input
@@ -860,9 +926,56 @@ export default function SettingsPage() {
               >
                 Send intake digest now
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={notifyBusy}
+                onClick={() => runEscalations(true)}
+              >
+                Preview note escalations
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={notifyBusy}
+                onClick={() => runEscalations(false)}
+              >
+                Send note escalations now
+              </Button>
             </div>
             {notifyMessage && (
               <p className="text-sm text-muted-foreground">{notifyMessage}</p>
+            )}
+            {escalationReport && escalationReport.emails.length > 0 && (
+              <ul className="space-y-2">
+                {escalationReport.emails.map((email, i) => (
+                  <li key={i} className="rounded-md border p-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{email.subject}</span>
+                      {email.sent
+                        ? <span className="ui-badge-success">Sent</span>
+                        : email.error
+                          ? <span className="ui-badge-danger">{email.error}</span>
+                          : <span className="ui-badge-muted">Not sent</span>}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {email.kind === 'weekly' ? 'Monday summary' : 'Escalation'}
+                      {' · '}
+                      {email.audience === 'admin' || email.fellBackToAdmins ? 'Admins' : `Data Leads of ${email.school}`}
+                      {email.fellBackToAdmins ? ` (no Data Lead at ${email.school || 'this school'})` : ''}
+                      {` · ${email.itemCount} note(s) · ${email.recipientCount} recipient(s)`}
+                    </p>
+                    {email.preview && (
+                      <details className="mt-2">
+                        <summary className="cursor-pointer text-xs text-muted-foreground">Show email text</summary>
+                        <pre className="mt-2 whitespace-pre-wrap text-xs bg-muted rounded p-2">{email.preview}</pre>
+                      </details>
+                    )}
+                  </li>
+                ))}
+              </ul>
             )}
           </CardContent>
         </Card>

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminOrDataLead } from '@/lib/requireSession';
+import { runNoteEscalations } from '@/lib/noteEscalationRun';
 import clientPromise from '@/lib/mongodb';
 import { isEmailConfigured } from '@/lib/email';
 import {
@@ -64,7 +65,11 @@ async function collectIntakeIssues() {
     }));
 }
 
-/** POST { action: 'test' | 'intake-digest' | 'status' } — Admin/Data Lead only */
+/**
+ * POST { action: 'test' | 'intake-digest' | 'status' } — Admin/Data Lead.
+ * POST { action: 'note-escalations', dryRun?: boolean, weekly?: boolean } — Admin only
+ * (the report covers every school).
+ */
 export async function POST(req: NextRequest) {
   const auth = await requireAdminOrDataLead();
   if (!auth.ok) return auth.response;
@@ -115,6 +120,17 @@ export async function POST(req: NextRequest) {
       issueCount: issues.length,
       recipientCount: result.recipientCount,
     });
+  }
+
+  if (action === 'note-escalations') {
+    if (auth.user.role !== 'Admin') {
+      return NextResponse.json({ error: 'Forbidden — Admin only' }, { status: 403 });
+    }
+    const report = await runNoteEscalations(db, {
+      dryRun: body.dryRun === true,
+      weekly: body.weekly === true ? true : false,
+    });
+    return NextResponse.json({ ok: true, ...report });
   }
 
   return NextResponse.json({ error: 'Unknown action' }, { status: 400 });

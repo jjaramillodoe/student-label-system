@@ -1,37 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ObjectId } from 'mongodb';
-import { requireRole, type SessionUser } from '@/lib/requireSession';
-import clientPromise from '@/lib/mongodb';
+import { requireRole } from '@/lib/requireSession';
+import { loadNote } from '@/lib/studentNoteRoute';
+import { todayDayKey } from '@/lib/intakeCalendar';
+import { escalationMarksToClear } from '@/lib/noteEscalation';
 import {
   STUDENT_NOTES_COLLECTION,
   STUDENT_NOTE_ROLES,
   canDeleteNote,
   canEditNote,
+  noteCategoryOf,
+  notePriorityOf,
+  refreshStudentNoteSummary,
   toStudentNoteView,
+  validateDueDate,
   validateNoteBody,
+  validateNoteCategory,
+  validateNotePriority,
   type StudentNoteDoc,
 } from '@/lib/studentNotes';
 
-async function loadNote(id: string, noteId: string, user: SessionUser) {
-  if (!ObjectId.isValid(id) || !ObjectId.isValid(noteId)) {
-    return { error: NextResponse.json({ error: 'Invalid ID' }, { status: 400 }) } as const;
-  }
-  const client = await clientPromise;
-  const db = client.db('student-label');
-  const note = await db.collection<StudentNoteDoc>(STUDENT_NOTES_COLLECTION).findOne({
-    _id: new ObjectId(noteId),
-    studentRef: id,
-    deletedAt: null,
-  });
-  if (!note) {
-    return { error: NextResponse.json({ error: 'Note not found' }, { status: 404 }) } as const;
-  }
-  if (user.role !== 'Admin' && user.school && note.school !== user.school) {
-    return { error: NextResponse.json({ error: 'Forbidden — note is outside your school' }, { status: 403 }) } as const;
-  }
-  return { db, note } as const;
-}
-
+/** Author edit, within 24 hours: text, priority, category and due date. Omitted fields keep their value. */
 export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string; noteId: string }> },
@@ -51,28 +40,76 @@ export async function PATCH(
     );
   }
 
-  const payload = await req.json().catch(() => ({})) as { body?: unknown };
+  const payload = await req.json().catch(() => ({})) as {
+    body?: unknown;
+    priority?: unknown;
+    category?: unknown;
+    dueDate?: unknown;
+  };
   const validated = validateNoteBody(payload.body);
   if ('error' in validated) {
     return NextResponse.json({ error: validated.error }, { status: 400 });
   }
+  const previousPriority = notePriorityOf(note);
+  const priorityCheck = payload.priority === undefined
+    ? { priority: previousPriority }
+    : validateNotePriority(payload.priority);
+  if ('error' in priorityCheck) {
+    return NextResponse.json({ error: priorityCheck.error }, { status: 400 });
+  }
+  const previousCategory = noteCategoryOf(note);
+  const categoryCheck = payload.category === undefined
+    ? { category: previousCategory }
+    : validateNoteCategory(payload.category);
+  if ('error' in categoryCheck) {
+    return NextResponse.json({ error: categoryCheck.error }, { status: 400 });
+  }
+  const previousDueDate = note.dueDate ?? null;
+  const dueCheck = payload.dueDate === undefined
+    ? { dueDate: previousDueDate }
+    : validateDueDate(payload.dueDate, todayDayKey());
+  if ('error' in dueCheck) {
+    return NextResponse.json({ error: dueCheck.error }, { status: 400 });
+  }
 
   const now = new Date().toISOString();
+  const changes = {
+    body: validated.body,
+    priority: priorityCheck.priority,
+    category: categoryCheck.category,
+    dueDate: dueCheck.dueDate,
+    editedAt: now,
+  };
+  // A new priority or due date re-arms the matching escalation emails.
+  const clearMarks = escalationMarksToClear(note, changes);
   await db.collection<StudentNoteDoc>(STUDENT_NOTES_COLLECTION).updateOne(
     { _id: note._id },
-    { $set: { body: validated.body, editedAt: now } },
+    clearMarks.length
+      ? { $set: changes, $unset: Object.fromEntries(clearMarks.map((k) => [k, ''])) }
+      : { $set: changes },
   );
-  await db.collection('audit_logs').insertOne({
-    action: 'Edit Student Note',
-    student: [{ _id: id }],
-    noteId,
-    previousBody: note.body,
-    time: now,
-    user: { name: auth.user.name, email: auth.user.email, role: auth.user.role, school: auth.user.school },
-  });
+
+  const [summary] = await Promise.all([
+    refreshStudentNoteSummary(db, new ObjectId(id)),
+    db.collection('audit_logs').insertOne({
+      action: 'Edit Student Note',
+      student: [{ _id: id }],
+      noteId,
+      previousBody: note.body,
+      previousPriority,
+      previousCategory,
+      previousDueDate,
+      priority: changes.priority,
+      category: changes.category,
+      dueDate: changes.dueDate,
+      time: now,
+      user: { name: auth.user.name, email: auth.user.email, role: auth.user.role, school: auth.user.school },
+    }),
+  ]);
 
   return NextResponse.json({
-    note: toStudentNoteView({ ...note, body: validated.body, editedAt: now }, auth.user),
+    note: toStudentNoteView({ ...note, ...changes }, auth.user),
+    summary,
   });
 }
 
@@ -103,15 +140,8 @@ export async function DELETE(
     { $set: { deletedAt: now, deletedBy: actor } },
   );
 
-  const latest = await db.collection<StudentNoteDoc>(STUDENT_NOTES_COLLECTION).findOne(
-    { studentRef: id, deletedAt: null },
-    { sort: { createdAt: -1 }, projection: { createdAt: 1 } },
-  );
-  await Promise.all([
-    db.collection('students').updateOne(
-      { _id: new ObjectId(id) },
-      { $inc: { noteCount: -1 }, $set: { lastNoteAt: latest?.createdAt ?? null } },
-    ),
+  const [summary] = await Promise.all([
+    refreshStudentNoteSummary(db, new ObjectId(id)),
     db.collection('audit_logs').insertOne({
       action: 'Delete Student Note',
       student: [{ _id: id }],
@@ -121,5 +151,5 @@ export async function DELETE(
     }),
   ]);
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, summary });
 }

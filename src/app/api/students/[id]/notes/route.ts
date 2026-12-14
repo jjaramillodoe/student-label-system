@@ -6,10 +6,16 @@ import {
   STUDENT_NOTES_COLLECTION,
   STUDENT_NOTE_ROLES,
   ensureStudentNoteIndexes,
+  NOTE_CATEGORY_INFO,
+  refreshStudentNoteSummary,
   toStudentNoteView,
+  validateDueDate,
   validateNoteBody,
+  validateNoteCategory,
+  validateNotePriority,
   type StudentNoteDoc,
 } from '@/lib/studentNotes';
+import { todayDayKey } from '@/lib/intakeCalendar';
 
 export async function GET(
   _req: NextRequest,
@@ -61,10 +67,30 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid student ID' }, { status: 400 });
   }
 
-  const payload = await req.json().catch(() => ({})) as { body?: unknown };
+  const payload = await req.json().catch(() => ({})) as {
+    body?: unknown;
+    priority?: unknown;
+    category?: unknown;
+    dueDate?: unknown;
+  };
   const validated = validateNoteBody(payload.body);
   if ('error' in validated) {
     return NextResponse.json({ error: validated.error }, { status: 400 });
+  }
+  const categoryCheck = validateNoteCategory(payload.category);
+  if ('error' in categoryCheck) {
+    return NextResponse.json({ error: categoryCheck.error }, { status: 400 });
+  }
+  // No priority given: use the category's usual one.
+  const priorityCheck = payload.priority === undefined
+    ? { priority: NOTE_CATEGORY_INFO[categoryCheck.category].priority }
+    : validateNotePriority(payload.priority);
+  if ('error' in priorityCheck) {
+    return NextResponse.json({ error: priorityCheck.error }, { status: 400 });
+  }
+  const dueCheck = validateDueDate(payload.dueDate, todayDayKey());
+  if ('error' in dueCheck) {
+    return NextResponse.json({ error: dueCheck.error }, { status: 400 });
   }
 
   const client = await clientPromise;
@@ -87,6 +113,10 @@ export async function POST(
     studentRef: id,
     school: typeof student.school === 'string' ? student.school : null,
     body: validated.body,
+    priority: priorityCheck.priority,
+    category: categoryCheck.category,
+    status: 'open',
+    dueDate: dueCheck.dueDate,
     createdBy: author,
     createdAt: now,
     editedAt: null,
@@ -94,22 +124,22 @@ export async function POST(
   };
   const insert = await db.collection<StudentNoteDoc>(STUDENT_NOTES_COLLECTION).insertOne(doc);
 
-  await Promise.all([
-    db.collection('students').updateOne(
-      { _id: new ObjectId(id) },
-      { $inc: { noteCount: 1 }, $set: { lastNoteAt: now } },
-    ),
+  const [summary] = await Promise.all([
+    refreshStudentNoteSummary(db, new ObjectId(id)),
     db.collection('audit_logs').insertOne({
       action: 'Add Student Note',
       student: [{ _id: id, studentId: student.studentId, firstName: student.firstName, lastName: student.lastName }],
       noteId: String(insert.insertedId),
+      priority: priorityCheck.priority,
+      category: categoryCheck.category,
+      dueDate: dueCheck.dueDate,
       time: now,
       user: { ...author, school: auth.user.school },
     }),
   ]);
 
   return NextResponse.json(
-    { note: toStudentNoteView({ ...doc, _id: insert.insertedId }, auth.user) },
+    { note: toStudentNoteView({ ...doc, _id: insert.insertedId }, auth.user), summary },
     { status: 201 },
   );
 }
