@@ -481,6 +481,7 @@ export const openApiSpec = {
           showMigrateDrawers: { type: 'boolean' },
           notifyLowStockEmail: { type: 'boolean' },
           notifyIntakeIssuesEmail: { type: 'boolean' },
+          notifyNoteEscalationEmail: { type: 'boolean' },
           notificationRecipients: { type: 'string' },
           idleTimeoutEnabled: { type: 'boolean' },
           idleTimeoutMinutes: { type: 'integer' },
@@ -671,6 +672,28 @@ export const openApiSpec = {
         responses: {
           '200': {
             description: 'Digest result',
+            content: { 'application/json': { schema: jsonObject } },
+          },
+          '401': err,
+        },
+      },
+    },
+
+    '/api/cron/note-escalations': {
+      get: {
+        tags: ['Cron'],
+        summary: 'Student note escalation emails',
+        description:
+          'Scheduled weekday job — requires `Authorization: Bearer <CRON_SECRET>`. Emails each school\'s Data Leads about open urgent notes (24h+) and overdue notes, and Admins about urgent notes open 3+ days or notes overdue 3+ days. Each rule is sent once per note. On Mondays (New York time) also sends a summary of all open notes. Emails list student name, label ID, category, priority and due date — never the note text. `dryRun=1` reports without sending; `weekly=1` forces the summary.',
+        operationId: 'cronNoteEscalations',
+        security: [{ CronSecret: [] }],
+        parameters: [
+          { name: 'dryRun', in: 'query', schema: { type: 'string', enum: ['1'] } },
+          { name: 'weekly', in: 'query', schema: { type: 'string', enum: ['1'] } },
+        ],
+        responses: {
+          '200': {
+            description: 'Run report (counts per email, no student names)',
             content: { 'application/json': { schema: jsonObject } },
           },
           '401': err,

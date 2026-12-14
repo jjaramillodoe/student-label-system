@@ -163,6 +163,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     // Note counters are owned by the notes API; ignore stale copies sent back by the edit form.
     delete setFields.noteCount;
     delete setFields.lastNoteAt;
+    delete setFields.topNotePriority;
+    delete setFields.nextNoteDueDate;
 
     // null drawerSection means clear it (student left active storage)
     const unsetFields: Record<string, ''> = {};

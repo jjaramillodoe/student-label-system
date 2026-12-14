@@ -4,6 +4,8 @@ import { sendEmail, isEmailConfigured } from '@/lib/email';
 export type NotificationSettings = {
   notifyLowStockEmail: boolean;
   notifyIntakeIssuesEmail: boolean;
+  /** Weekday emails about urgent / overdue student notes, plus a Monday summary. */
+  notifyNoteEscalationEmail: boolean;
   /** Comma-separated emails. Empty = all Admin + Data Lead users. */
   notificationRecipients: string;
 };
@@ -11,6 +13,7 @@ export type NotificationSettings = {
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   notifyLowStockEmail: true,
   notifyIntakeIssuesEmail: true,
+  notifyNoteEscalationEmail: true,
   notificationRecipients: '',
 };
 
@@ -28,6 +31,10 @@ export async function getNotificationSettings(db: Db): Promise<NotificationSetti
       typeof doc?.notifyIntakeIssuesEmail === 'boolean'
         ? doc.notifyIntakeIssuesEmail
         : DEFAULT_NOTIFICATION_SETTINGS.notifyIntakeIssuesEmail,
+    notifyNoteEscalationEmail:
+      typeof doc?.notifyNoteEscalationEmail === 'boolean'
+        ? doc.notifyNoteEscalationEmail
+        : DEFAULT_NOTIFICATION_SETTINGS.notifyNoteEscalationEmail,
     notificationRecipients:
       typeof doc?.notificationRecipients === 'string'
         ? doc.notificationRecipients

@@ -26,6 +26,7 @@ const BOOLEAN_KEYS = [
   'showMigrateDrawers',
   'notifyLowStockEmail',
   'notifyIntakeIssuesEmail',
+  'notifyNoteEscalationEmail',
   'idleTimeoutEnabled',
 ] as const;
 

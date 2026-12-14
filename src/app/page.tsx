@@ -1132,8 +1132,8 @@ function Dashboard() {
         <StudentNotesDialog
           student={notesStudent}
           onClose={() => setNotesStudent(null)}
-          onCountChange={(id, count) => {
-            setStudents((prev) => prev.map((s) => (s._id === id ? { ...s, noteCount: count } : s)));
+          onSummaryChange={(id, summary) => {
+            setStudents((prev) => prev.map((s) => (s._id === id ? { ...s, ...summary } : s)));
           }}
         />
 
